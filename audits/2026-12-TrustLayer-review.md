@@ -52,9 +52,78 @@ Four informational notes, none involving loss of credited funds:
 
 ## Reproducing
 
+### Environment used
+
+| Item | Value |
+|---|---|
+| Foundry | `forge 1.10.0` (commit `083e22994195d6a7e3ad3104d0b57f478c9b9062`) |
+| Solidity | 0.8.28, as pinned by `foundry.toml` |
+| Profile | `default`. Runs and depth were raised with environment variables only; `foundry.toml` is unchanged |
+| Code under test | `src/TrustLayer.sol` at `e018fbbfac8f39bbff83d6554e4b37469ff6875c`, unmodified |
+| Host | Linux x86_64 container (Ubuntu 24.04) |
+
+### 1. Default run (256 runs x depth 100 = 25,600 calls)
+
 ```bash
 forge test --match-path "test/audit/*"
 ```
+
+### 2. The 400,000-call run (2,000 runs x depth 200)
+
+```bash
+FOUNDRY_INVARIANT_RUNS=2000 FOUNDRY_INVARIANT_DEPTH=200 \
+  forge test --match-path test/audit/ModelDiff.invariant.t.sol --fuzz-seed 20261203
+```
+
+Expected output:
+
+```
+[PASS] invariant_balanceEqualsModelLiabilities
+[PASS] invariant_contractMatchesSpecModel
+ ModelDiffInvariant invariants (runs: 2000, calls: 400000, reverts: 0)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 49.99s
+```
+
+The first 400,000-call run used Foundry's random seed and was not recorded. The run above uses a fixed seed
+so that it can be reproduced call for call. Any other seed should also pass; that is the point of the test.
+
+### 3. CI profile (what your workflow runs)
+
+```bash
+FOUNDRY_PROFILE=ci forge test
+```
+
+Result: 88/88. The model-diff suite runs 512 runs x depth 150 = 76,800 calls.
+
+### 4. Mutation check (does the harness detect a deviation?)
+
+This shifts the model's review window by one second. The contract is not touched.
+
+```bash
+sed -i 's/REVIEW = 7 days;/REVIEW = 7 days + 1;/' test/audit/ModelHandler.sol
+forge test --match-path test/audit/ModelDiff.invariant.t.sol --fuzz-seed 20261203
+git checkout -- test/audit/ModelHandler.sol
+```
+
+Expected: both invariants fail.
+
+```
+[FAIL: submit id=1 t=3916888: phaseDeadline: 1 != 0] invariant_contractMatchesSpecModel
+[FAIL: balance != model liabilities: ...] invariant_balanceEqualsModelLiabilities
+```
+
+The first line is the direct detection: after `submit`, the model and the contract disagree on
+`phaseDeadline`. The second is a knock-on effect: the shifted model goes on to settle differently, so its
+liabilities drift away from the contract's balance.
+
+### What the harness checks after every call
+
+- The call succeeded if and only if the model said it must.
+- On success: every field returned by `getAgreement`, plus `milestoneStatus` and `milestoneAmount` for every
+  milestone, equal the model's prediction.
+- On `withdraw`: the recipient received exactly the credited amount.
+- At every invariant check: `address(this).balance == sum of (locked + clientCredit + freelancerCredit)`,
+  computed from the model.
 
 ## Results
 
@@ -62,7 +131,8 @@ forge test --match-path "test/audit/*"
 |---|---|
 | Original suite | 85/85 pass |
 | Model-diff invariant, 256 runs x 100 calls | pass, 0 divergences |
-| Model-diff invariant, 2,000 runs x 200 calls (400,000 calls) | pass, 0 divergences |
+| Model-diff invariant, 2,000 runs x 200 calls (400,000 calls), seed 20261203 | pass, 0 divergences |
+| CI profile (`FOUNDRY_PROFILE=ci`), whole suite | 88/88 pass |
 | Full suite with the audit files added | 88/88 pass |
 | Mutation check (model REVIEW + 1s) | fails immediately, as expected |
 | Line coverage from the audit suite alone | 98.64% of `TrustLayer.sol` |
@@ -82,7 +152,23 @@ switch on the same page, the "Send to" field still holds the previous wallet. Th
 Impact is low: the funds go to a wallet the same browser had connected. I found this by reading the code;
 I did not run the frontend.
 
-Fix: `<WorkPanel key={address} .../>`, or start the field empty and offer a "use my wallet" button.
+There are two separate points here:
+
+1. **Stale state** (the bug). The field holds a value the current user never chose.
+2. **Prefill** (the design rule). Even without the bug, the field starts with the connected wallet, which is
+   already a prefill. D-09 says the recipient must never be filled silently.
+
+`<WorkPanel key={address} .../>` fixes point 1 only: it remounts the panel, so the field takes the new
+wallet. It still prefills. The fix that satisfies D-09 fixes both:
+
+```tsx
+const [withdrawTo, setWithdrawTo] = useState('')   // no default recipient
+// next to the field, an explicit action the user chooses:
+<Button variant="ghost" onClick={() => setWithdrawTo(account)}>Use my connected wallet</Button>
+```
+
+With no initial value, a wallet switch cannot leave a stale recipient. Adding `key={address}` as well also
+clears any half-typed recipient when the user changes wallets.
 
 ### I-02: The silence table overstates the freelancer's `submit` window (docs)
 
@@ -150,7 +236,8 @@ Each item below was examined and ruled out:
 
 ## Recommendations
 
-1. Fix I-01 and I-02, and add the precondition sentence for I-04. All three are small edits.
+1. Fix I-01 with an empty recipient and an explicit "use my wallet" action (D-09). Fix I-02, and add the
+   precondition sentence for I-04. All three are small edits.
 2. Decide on I-03.
 3. Consider adopting the model-diff harness into CI. It checks the transition table directly, with random
    callers, which the current handler does not do: it always calls with the correct role.
