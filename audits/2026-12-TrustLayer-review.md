@@ -5,12 +5,13 @@
 - Scope: `src/TrustLayer.sol`. The frontend was reviewed where it carries a security duty: terms
   verification, withdraw recipient, evidence checking, and action gating.
 - Reviewer: Hosam Mansour (Wojack)
-- Date: 2026-12-03 (revised 2026-12-04 after the author's review: I-04 precondition, harness scope, forced ETH)
+- Date: 2026-12-03 (revised 2026-12-04: I-04 precondition, harness scope and forced ETH after the author's review;
+  then a reviewer self-check that corrected the method statement, I-03, I-04 and the reproduction caveats)
 - Type: informal review. This is not a formal audit and gives no guarantee.
 
 ## Summary
 
-I found **no vulnerability in the contract**. The in-depth pass added an independent executable model of
+I found **no vulnerability in the contract**. The in-depth pass added an executable model of
 the specification and ran the contract against it. The contract matched it on 400,000 random calls with
 no divergence. Each call came from a random caller (the right role, a wrong role, or an outsider), with
 invalid inputs and time jumps that land on the exact deadline boundaries.
@@ -33,8 +34,12 @@ Four informational notes, none involving loss of credited funds:
    enumeration, and guard consistency.
 4. **Spec-model differential fuzzing** (new: `test/audit/ModelHandler.sol`, `test/audit/ModelDiff.invariant.t.sol`,
    `test/audit/ModelBoundaries.t.sol`):
-   - I wrote a reference model from the transition table (T-01..T-17) and D-06/D-25 without reading the
-     implementation. Spec constants are re-declared in the harness, not read from the contract.
+   - I wrote the reference model from the transition table (T-01..T-17) and D-06/D-25. It is not a
+     clean-room model: I had already read `src/TrustLayer.sol` during the first pass of this review. So a
+     shared misreading of the spec in both the code and my model would not be caught. The model's value is
+     that it states each rule in a second, independent form and checks every transition against it under
+     random callers and boundary timing. Spec constants are re-declared in the harness, not read from the
+     contract. The terms hash is recomputed in the harness, not taken from `computeTermsHash()`.
    - For every action, the model predicts whether the call must succeed. After every call, whether it
      succeeded or reverted, the harness compares every field of the `Agreement` struct returned by
      `getAgreement` against the model, in every status. It also compares `milestoneStatus` and
@@ -95,8 +100,10 @@ Expected output:
 Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 49.93s
 ```
 
-The first 400,000-call run used Foundry's random seed and was not recorded. The run above uses a fixed seed
-so that it can be reproduced call for call. Any other seed should also pass; that is the point of the test.
+The first 400,000-call run used Foundry's random seed and was not recorded. The run above uses a fixed seed.
+It reproduces call for call only with the same Foundry version (`forge 1.10.0`): other versions may derive a
+different call sequence from the same seed, and the counts in the summary line may then differ. Any version
+and any seed should still pass; that is the point of the test.
 
 ### 3. CI profile (what your workflow runs)
 
@@ -108,7 +115,8 @@ Result: 91/91. The model-diff suite runs 512 runs x depth 150 = 76,800 calls.
 
 ### 4. Mutation check (does the harness detect a deviation?)
 
-This shifts the model's review window by one second. The contract is not touched.
+This shifts the model's review window by one second. The contract is not touched. The commands use GNU
+`sed` (Linux). On macOS, write `sed -i '' 's/.../.../' file` instead of `sed -i 's/.../.../' file`.
 
 ```bash
 sed -i 's/REVIEW = 7 days;/REVIEW = 7 days + 1;/' test/audit/ModelHandler.sol
@@ -224,7 +232,27 @@ Test: `test/audit/FundingClock.t.sol`
 With 3 milestones of 1 ether funded on day 180 and expired on day 194, the client is credited 3 ether and
 the freelancer 0. Those values are declared in the test file to show the mechanism; they carry no claim of
 fairness. The freelancer loses no credited money, only the engagement and any unpaid work in progress.
-D-06 and D-13 document the fixed windows and the timeout, but not that the counterparty picks the start.
+What is already documented: the clock starts at funding (AC-FUND-5, `docs/lifecycle.md:64`, and
+`docs/silence-table.md:8`, "14d after activation"), and only the client can fund (AC-FUND-1). What is not
+stated anywhere in `docs/` or `SECURITY.md`: a proposal has no funding deadline. So the client alone decides
+when the freelancer's 14-day window begins, possibly long after the freelancer accepted. The freelancer's
+only protection while the agreement is `Proposed` is to cancel.
+
+Evidence of search (run at `e018fbb`):
+
+```bash
+grep -rniE "fund(ing)? (by|before|deadline|window|time ?limit)|proposal.*(expire|deadline|time)|(expire|stale).*propos|accept.*(expire|valid until)|no deadline|indefinite" \
+  docs/ README.md SECURITY.md TESTING.md frontend/README.md
+```
+
+```
+docs/transition-table.md:15:| T-08 | `approve` | Client | `Submitted` (no deadline check) | ...
+docs/threat-test-matrix.md:7:| 1 | Funding before acceptances | Fund requires all three flags | ...
+```
+
+Neither hit concerns a funding deadline. The "Deferred" list in `docs/design-decisions.md` mentions
+"per-agreement durations". That reads as the fixed phase windows of D-06, not a deadline for funding a
+proposal. If that item was meant to cover funding too, I-03 reduces to a documentation note.
 
 Options:
 - Document it, and have the UI alert the freelancer when `AgreementFunded` is emitted.
@@ -253,9 +281,15 @@ If the client never calls it, the milestones can be taken one at a time:
 A silent client loses roughly one milestone every 7 days. An active client who disputes but never calls
 `endAfterCurrent()` can lose them faster.
 
+The mechanism is already described in `docs/scenario-walkthroughs.md`, S5: "Had the client suspected
+collusion earlier, they could have called `endAfterCurrent` before submission ... That call also works
+mid-dispute." The gap is narrower than a missing rule. The bound in the `docs/actors-and-trust.md` table
+("One milestone per ruling") is stated without the precondition that S5 implies. A reader of the actors
+table alone would take the bound as unconditional.
+
 This follows from two documented assumptions: arbiter honesty, and the arbitration path for a silent
-client (`silence-table.md:20`). No code change is implied. The actors table should state the precondition,
-for example: "bounded to the current milestone, provided the client calls `endAfterCurrent()` before any
+client (`silence-table.md:20`). No code change is implied. The actors table row could carry the
+precondition from S5, for example: "bounded to the current milestone, provided the client calls `endAfterCurrent()` before any
 further milestone is settled; it can be called in any phase, including during a dispute".
 
 ## Rejected hypotheses

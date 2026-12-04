@@ -5,7 +5,8 @@ import {Test} from "forge-std/Test.sol";
 import {TrustLayer} from "../../src/TrustLayer.sol";
 
 /// @notice Audit harness (reviewer-written, not part of the original suite).
-///         Keeps an independent reference model of docs/transition-table.md (T-01..T-17) and, for every
+///         Keeps a reference model of docs/transition-table.md (T-01..T-17), written from the spec (the reviewer
+///         had read the implementation beforehand, so this is not a clean-room model), and, for every
 ///         action, predicts whether the call must succeed and what state it must produce. The real contract
 ///         is then called with that action and any divergence is recorded.
 ///         Differences from the original Handler: callers are random (right role, wrong role, stranger),
@@ -120,7 +121,12 @@ contract ModelHandler is Test {
         vm.prank(r[0]);
         (bool ok, bytes memory ret) = address(tl).call(abi.encodeCall(TrustLayer.create, (r[1], r[2], r[3], ms)));
         _check("create", 0, expectOk, ok);
-        if (!ok || !expectOk) return;
+        if (!ok) {
+            // a reverted create must not consume an id or leave a record
+            if (tl.agreementCount() != modelCount) _diverge("create", 0, "agreementCount changed on revert");
+            return;
+        }
+        if (!expectOk) return;
 
         uint256 id = abi.decode(ret, (uint256));
         if (id != modelCount + 1) _diverge("create", id, "id is not sequential");
@@ -137,7 +143,7 @@ contract ModelHandler is Test {
         for (uint256 i; i < n; ++i) {
             x.amounts.push(ms[i].amount);
         }
-        // D-04: independent computation of the terms hash
+        // D-04: terms hash recomputed in the harness, not read from computeTermsHash()
         x.termsHash = keccak256(abi.encode(block.chainid, address(tl), id, r[0], r[1], r[2], r[3], uint256(1), ms));
         _compare("create", id);
     }

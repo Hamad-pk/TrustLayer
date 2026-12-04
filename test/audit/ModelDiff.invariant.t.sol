@@ -5,8 +5,8 @@ import {Test, console} from "forge-std/Test.sol";
 import {TrustLayer} from "../../src/TrustLayer.sol";
 import {ModelHandler} from "./ModelHandler.sol";
 
-/// @notice Audit suite (reviewer-written). Differential check of the deployed logic against an independent
-///         reference model of docs/transition-table.md, with random callers, shared participants across
+/// @notice Audit suite (reviewer-written). Differential check of the deployed logic against a reference model
+///         written from docs/transition-table.md, with random callers, shared participants across
 ///         agreements, invalid inputs, and boundary-aligned time jumps.
 contract ModelDiffInvariant is Test {
     TrustLayer internal tl;
