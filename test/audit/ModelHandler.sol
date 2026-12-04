@@ -82,7 +82,10 @@ contract ModelHandler is Test {
 
     function create(uint256 seed, uint8 nSeed, uint128 amtSeed) external {
         if (modelCount >= MAX_AGREEMENTS) return;
-        uint256 mode = seed % 16; // 0: duplicate role, 1: zero address, 2: bad count, 3: zero amount, 4: zero hash
+        // 0: duplicate role, 1: zero address, 2: bad count (0 or 21), 3: zero amount, 4: zero hash,
+        // 5: maximum valid count (20), 6: total one above uint128 max (must revert),
+        // 7: total exactly uint128 max (valid upper boundary). Other values: ordinary valid agreements.
+        uint256 mode = seed % 16;
         address[4] memory r;
         // four pool members, distinct unless mode == 0
         uint256 base = seed >> 8;
@@ -97,12 +100,14 @@ contract ModelHandler is Test {
         }
         if (mode == 1) r[3] = address(0);
 
-        uint256 n = mode == 2 ? (nSeed % 2 == 0 ? 0 : 21) : 1 + (nSeed % 5);
+        uint256 n = mode == 2 ? (nSeed % 2 == 0 ? 0 : 21) : mode == 5 ? 20 : mode == 6 ? 2 : 1 + (nSeed % 5);
         TrustLayer.MilestoneInput[] memory ms = new TrustLayer.MilestoneInput[](n);
         uint256 total;
         for (uint256 i; i < n; ++i) {
             uint128 amt = uint128(bound(uint256(keccak256(abi.encode(amtSeed, i))), 1, 10 ether));
             if (mode == 3 && i == n - 1) amt = 0;
+            if (mode == 6) amt = i == 0 ? type(uint128).max : 1; // total = 2^128, one above the limit
+            if (mode == 7) amt = i == 0 ? type(uint128).max - uint128(n - 1) : 1; // total = 2^128 - 1 exactly
             ms[i] = TrustLayer.MilestoneInput({
                 amount: amt,
                 deliverableHash: (mode == 4 && i == 0) ? bytes32(0) : keccak256(abi.encode("d", seed, i)),
@@ -447,12 +452,14 @@ contract ModelHandler is Test {
             }
         }
         if (ms.length == 0 || ms.length > 20) return false;
+        uint256 total;
         for (uint256 i; i < ms.length; ++i) {
             if (ms[i].amount == 0 || ms[i].deliverableHash == bytes32(0) || ms[i].criteriaHash == bytes32(0)) {
                 return false;
             }
+            total += ms[i].amount;
         }
-        return true;
+        return total <= type(uint128).max; // T-01 "checked total"
     }
 
     function _settle(M storage x, uint256 c, uint256 f) internal {
@@ -505,11 +512,11 @@ contract ModelHandler is Test {
         if (a.freelancerCredit != x.fCredit) _diverge(tag, id, "freelancerCredit");
         if (a.total != x.total) _diverge(tag, id, "total");
         if (a.termsHash != x.termsHash) _diverge(tag, id, "termsHash");
-        if (x.status == S_ACTIVE) {
-            if (uint8(a.phase) != x.phase) _diverge(tag, id, "phase");
-            if (a.phaseDeadline != x.deadline) _diverge(tag, id, "phaseDeadline");
-            if (x.phase == P_DISPUTED && a.disputeOpenedAt != x.openedAt) _diverge(tag, id, "disputeOpenedAt");
-        }
+        // Compared in every status. The spec does not define phase, deadline or disputeOpenedAt once an
+        // agreement is terminal; the model assumes the terminating transition leaves them as they were.
+        if (uint8(a.phase) != x.phase) _diverge(tag, id, "phase");
+        if (a.phaseDeadline != x.deadline) _diverge(tag, id, "phaseDeadline");
+        if (a.disputeOpenedAt != x.openedAt) _diverge(tag, id, "disputeOpenedAt");
         _compareViews(tag, id, x);
     }
 
